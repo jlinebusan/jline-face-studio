@@ -37,6 +37,16 @@
     { id: 'glow', label: '글로우', en: 'dewy glowing skin' },
     { id: 'soft', label: '소프트 스튜디오', en: 'soft diffused studio lighting' }
   ];
+  const GENDERS = [
+    { id: 'female', label: '여성', en: 'female', face: 'a Korean woman' },
+    { id: 'male', label: '남성', en: 'male', face: 'a Korean man' }
+  ];
+  const FRAMES = [
+    { id: 'widen', label: '얼굴 전체로 넓히기' },
+    { id: 'keep', label: '원본 구도 유지' }
+  ];
+  // 아웃페인팅(얼굴 전체로 넓히기) 캔버스 — 세로 3:4
+  const OUTPAINT = { w: 1024, h: 1365, browY: 0.372 };
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -52,8 +62,10 @@
     mode: 'brush',
     brush: 28,          // 화면 px
     part: '눈썹', age: '30대', mood: '청순 내추럴', tone: '자연 웜',
+    gender: '여성', frame: 'widen',
     brand: { on: true, name: 'J.LINE', pos: 'br', opacity: 0.65 },
-    result: null,       // {canvas, dataUrl, demo}
+    result: null,       // {canvas, dataUrl, demo, frame:{w,h}}
+    templates: {},      // {female:{img,brow,gap}, male:{...}} 데모 합성용
     compare: 0.55,
     busy: false,
     credits: DEFAULT_CREDITS
@@ -187,6 +199,15 @@
     if (!S.mask) S.mask = document.createElement('canvas');
     S.mask.width = w; S.mask.height = h;
     clearStrokes();
+
+    // 구도 자동 선택: 세로 인물 사진이면 원본 구도, 가로/정방형(클로즈업)이면 얼굴 전체로 넓히기
+    const portrait = h > w * 1.2;
+    S.frame = portrait ? 'keep' : 'widen';
+    renderChips('frameChips', FRAMES, 'frame', onFrameChange);
+    updateFrameHint();
+    S.frameHint = portrait
+      ? '얼굴 사진으로 보여 원본 구도로 맞췄어요. 눈썹만 크게 찍은 사진이면 ‘얼굴 전체로 넓히기’를 골라 주세요.'
+      : '눈썹 클로즈업으로 보여 얼굴 전체로 넓히기로 맞췄어요.';
 
     go('mask');
     requestAnimationFrame(() => { layoutStage(); updateMaskUI(); });
@@ -354,31 +375,141 @@
     overlayCanvas.addEventListener(ev, () => { if (S.cur) endStroke(); })
   );
 
-  /* ── 마스크 내보내기 ─────────────────────────────────── */
-  // OpenAI images/edits: 마스크의 '투명한' 곳이 편집 대상 → 고정 부위만 불투명 흰색.
-  function exportKeepMask() {
-    const c = document.createElement('canvas');
-    c.width = S.photo.w; c.height = S.photo.h;
-    const ctx = c.getContext('2d');
-    ctx.clearRect(0, 0, c.width, c.height);
-    ctx.drawImage(S.mask, 0, 0);
-    ctx.globalCompositeOperation = 'source-in';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, c.width, c.height);
-    return c.toDataURL('image/png');
+  /* ── 캔버스 배치 계산 (원본 구도 / 얼굴 전체 확장) ───── */
+  // 사용자가 칠한 시술 부위의 사진 좌표 경계
+  function maskBounds() {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const s of S.strokes) {
+      if (s.mode === 'erase') continue;
+      const r = (s.size || 20) / 2;
+      for (const p of s.pts) {
+        x0 = Math.min(x0, p.x - r); y0 = Math.min(y0, p.y - r);
+        x1 = Math.max(x1, p.x + r); y1 = Math.max(y1, p.y + r);
+      }
+    }
+    if (!Number.isFinite(x0)) return null;
+    return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
   }
 
-  // Gemini 등 마스크 파라미터가 없는 모델용: 원본 위에 고정 부위를 붉게 표시한 참고 이미지.
-  function exportOverlay() {
+  // 결과 캔버스 크기와 그 안에 사진을 놓을 위치
+  function frameLayout() {
+    const pw = S.photo.w, ph = S.photo.h;
+    if (S.frame !== 'widen') return { W: pw, H: ph, x: 0, y: 0, w: pw, h: ph };
+    const W = OUTPAINT.w, H = OUTPAINT.h;
+    let w = W * 0.66;
+    let h = w * ph / pw;
+    const maxH = H * 0.60;
+    if (h > maxH) { h = maxH; w = h * pw / ph; }
+    const b = maskBounds() || { x: 0, y: 0, w: pw, h: ph };
+    const k = w / pw;
+    let x = W / 2 - (b.x + b.w / 2) * k;
+    let y = H * OUTPAINT.browY - (b.y + b.h / 2) * k;
+    x = clamp(x, -w * 0.22, W - w * 0.78);
+    y = clamp(y, -h * 0.18, H - h * 0.72);
+    return { W, H, x, y, w, h };
+  }
+
+  function newCanvas(w, h) {
     const c = document.createElement('canvas');
-    c.width = S.photo.w; c.height = S.photo.h;
+    c.width = Math.max(1, Math.round(w));
+    c.height = Math.max(1, Math.round(h));
+    return c;
+  }
+
+  // 가장자리를 부드럽게 날려 그리는 도우미 (배경과 이어붙일 때)
+  function drawFeathered(ctx, src, x, y, w, h, feather, radius) {
+    const tmp = newCanvas(w, h);
+    const t = tmp.getContext('2d');
+    t.drawImage(src, 0, 0, tmp.width, tmp.height);
+    const mk = newCanvas(w, h);
+    const m = mk.getContext('2d');
+    const f = Math.max(1, feather);
+    m.filter = `blur(${f}px)`;
+    m.fillStyle = '#fff';
+    const ins = f * 0.6;
+    m.beginPath();
+    if (m.roundRect) m.roundRect(ins, ins, tmp.width - ins * 2, tmp.height - ins * 2, radius || 0);
+    else m.rect(ins, ins, tmp.width - ins * 2, tmp.height - ins * 2);
+    m.fill();
+    m.filter = 'none';
+    t.globalCompositeOperation = 'destination-in';
+    t.drawImage(mk, 0, 0);
+    ctx.drawImage(tmp, x, y);
+  }
+
+  // 얼굴 전체로 넓힌 기준 이미지: 원본을 흐린 배경 위에 눈썹 높이로 축소 배치
+  function buildOutpaintBase() {
+    const R = frameLayout();
+    const c = newCanvas(R.W, R.H);
     const ctx = c.getContext('2d');
-    ctx.drawImage(S.photo.img, 0, 0, c.width, c.height);
-    ctx.drawImage(S.mask, 0, 0);
+    ctx.fillStyle = '#E9DCCB';
+    ctx.fillRect(0, 0, R.W, R.H);
+
+    const sc = Math.max(R.W / S.photo.w, R.H / S.photo.h) * 1.3;
+    const bw = S.photo.w * sc, bh = S.photo.h * sc;
+    ctx.filter = `blur(${Math.round(R.W * 0.055)}px) brightness(.97) saturate(.95)`;
+    ctx.drawImage(S.photo.img, (R.W - bw) / 2, (R.H - bh) / 2, bw, bh);
+    ctx.filter = 'none';
+
+    const vg = ctx.createRadialGradient(R.W * 0.5, R.H * 0.42, Math.min(R.W, R.H) * 0.28, R.W * 0.5, R.H * 0.5, Math.max(R.W, R.H) * 0.8);
+    vg.addColorStop(0, 'rgba(46,37,30,0)');
+    vg.addColorStop(1, 'rgba(46,37,30,.18)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, R.W, R.H);
+
+    drawFeathered(ctx, S.photo.img, R.x, R.y, R.w, R.h, Math.round(R.W * 0.022), Math.round(R.W * 0.04));
+    return c;
+  }
+
+  /* ── 마스크 · 오버레이 내보내기 ────────────────────────── */
+  function maskCanvasForFrame() {
+    const R = frameLayout();
+    const c = newCanvas(R.W, R.H);
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, R.W, R.H);
+    ctx.drawImage(S.mask, R.x, R.y, R.w, R.h);
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, R.W, R.H);
+    ctx.globalCompositeOperation = 'source-over';
+    return c;
+  }
+
+  // OpenAI images/edits: 마스크의 '투명한' 곳이 편집 대상 → 고정 부위만 불투명 흰색.
+  function exportKeepMask() { return maskCanvasForFrame().toDataURL('image/png'); }
+
+  // Gemini 등 마스크 파라미터가 없는 모델용: 기준 이미지 위에 고정 부위를 붉게 표시한 참고 이미지.
+  function buildOverlay(base) {
+    const R = frameLayout();
+    const c = newCanvas(R.W, R.H);
+    const ctx = c.getContext('2d');
+    ctx.drawImage(base, 0, 0);
+    ctx.drawImage(maskCanvasForFrame(), 0, 0);
     ctx.globalCompositeOperation = 'source-in';
     ctx.fillStyle = 'rgba(233,64,64,.85)';
-    ctx.fillRect(0, 0, c.width, c.height);
-    return c.toDataURL('image/png');
+    ctx.fillRect(0, 0, R.W, R.H);
+    ctx.globalCompositeOperation = 'source-over';
+    return c;
+  }
+
+  // API로 보낼 기준 이미지와 마스크 (구도 모드에 따라 크기·배치가 달라진다)
+  function buildRequest() {
+    const R = frameLayout();
+    let base, image;
+    if (S.frame === 'widen') {
+      base = buildOutpaintBase();
+      image = base.toDataURL('image/jpeg', 0.92);
+    } else {
+      image = S.photo.dataUrl;
+      base = newCanvas(R.W, R.H);
+      base.getContext('2d').drawImage(S.photo.img, 0, 0, R.W, R.H);
+    }
+    return {
+      R,
+      image,
+      mask: exportKeepMask(),
+      overlay: buildOverlay(base).toDataURL('image/png')
+    };
   }
 
   /* ── 프롬프트 ────────────────────────────────────────── */
@@ -387,14 +518,27 @@
     const mood = MOODS.find(m => m.label === S.mood) || MOODS[0];
     const tone = TONES.find(t => t.label === S.tone) || TONES[0];
     const age = AGES.find(a => a.label === S.age) || AGES[1];
-    return [
-      'Use the provided photo as the exact base. It is a real semi-permanent makeup (eyebrow/lip/eyeliner) treatment photo taken for a studio portfolio.',
-      `The mask marks the treated area (${part.en}). Keep that area faithful to the original: same shape, same color, same hair strokes and skin texture, same position. Do not redraw, thicken, thin, recolor, blur or retouch it.`,
-      'Regenerate the rest of the photo as a high-end beauty studio portrait of the SAME person: identical face identity, bone structure, pose, head angle, camera angle, framing, hairstyle and hairline, clothing and background composition.',
-      `Subject appears ${age.en}, mood: ${mood.en}, skin and lighting: ${tone.en}. The ${part.label} treatment stays sharp and clearly visible.`,
-      'Clean editorial aesthetic-clinic look, realistic soft skin texture, natural catchlights, balanced exposure, no heavy glamour makeup, no plastic skin.',
-      'Do not add text, logos, watermarks, borders, jewelry, glasses, hats or other people.'
-    ].join(' ');
+    const g = GENDERS.find(x => x.label === S.gender) || GENDERS[0];
+    const ageEn = age.en.replace(/her/g, g.en === 'male' ? 'his' : 'her');
+    const widen = S.frame === 'widen';
+
+    const lines = [
+      'Use the provided photo as the only source for the treated area. It is a real semi-permanent makeup treatment photo taken for a Korean studio portfolio.',
+      `Photorealistic Korean portrait photography, realistic skin texture, natural studio lighting, preserve the exact tattooed ${part.en} shape, strokes, and pigment inside the masked area, generate a complete realistic Korean ${g.en} face around it.`,
+      `The mask marks the treated area (${part.en}). Keep it pixel-faithful: same shape, same colour, same hair strokes and skin texture, same position. Do not redraw, thicken, thin, recolour, blur or retouch it.`
+    ];
+
+    if (widen) {
+      lines.push(`The input image is a tight close-up of the ${part.en} placed inside a vertical 3:4 portrait canvas at the natural ${part.en} height. Rebuild the ENTIRE frame as one photorealistic head-and-shoulders portrait of ${g.face}: forehead, hairline and hair, eyes, nose, lips, jaw, neck and shoulders, with realistic skin pores and fine hair. Fill the whole canvas edge to edge with the face and background. Never leave blurred, smeared, blank or duplicated areas, and do not reuse the close-up skin patch as the background.`);
+      lines.push(`One single person, frontal head-and-shoulders framing, ${g.en} subject, ${ageEn}, mood: ${mood.en}, skin and lighting: ${tone.en}.`);
+    } else {
+      lines.push('Regenerate the rest of the photo as a high-end beauty studio portrait of the SAME person: identical face identity, bone structure, pose, head angle, camera angle, framing, hairstyle and hairline, clothing and background composition.');
+      lines.push(`A photorealistic Korean ${g.en} subject, ${ageEn}, mood: ${mood.en}, skin and lighting: ${tone.en}. The treated area stays sharp and clearly visible.`);
+    }
+
+    lines.push('Natural catchlights, balanced exposure, real camera lens rendering, no heavy glamour makeup, no plastic or waxy skin.');
+    lines.push('Do not add text, logos, watermarks, borders, jewellery, glasses, hats or other people.');
+    return lines.join(' ');
   }
 
   /* ── 데모 생성 (마스크 보존 + 뷰티 보정 시뮬레이션) ──── */
@@ -415,15 +559,14 @@
     return p;
   }
 
-  function renderDemoLayer(smoothAlpha) {
-    const { img, w, h } = S.photo;
+  function renderDemoLayer(src, w, h, smoothAlpha) {
     const p = demoParams();
 
     // 1) 피부 소프트닝: 축소 → 확대 블러를 원본에 블렌딩 (alpha 0이면 원본 그대로)
     const base = document.createElement('canvas');
     base.width = w; base.height = h;
     const bx = base.getContext('2d');
-    bx.drawImage(img, 0, 0, w, h);
+    bx.drawImage(src, 0, 0, w, h);
     if (smoothAlpha > 0) {
       const smooth = document.createElement('canvas');
       smooth.width = w; smooth.height = h;
@@ -431,7 +574,7 @@
       const tiny = document.createElement('canvas');
       tiny.width = Math.max(2, Math.round(w / 8));
       tiny.height = Math.max(2, Math.round(h / 8));
-      tiny.getContext('2d').drawImage(img, 0, 0, tiny.width, tiny.height);
+      tiny.getContext('2d').drawImage(src, 0, 0, w, h);
       sm.filter = `blur(${Math.max(2, Math.round(w * 0.006))}px)`;
       sm.drawImage(tiny, 0, 0, w, h);
       sm.filter = 'none';
@@ -476,9 +619,11 @@
      고정(마스킹) 부위만 '디테일이 살아있는' 레이어로 갈아 끼운다.
      → 시술 부위는 원본 디테일 그대로, 주변과 톤은 이어져 이음새가 없다. */
   function demoGenerate() {
+    if (S.frame === 'widen') return demoWiden();
     const p = demoParams();
-    const out = renderDemoLayer(p.smooth);
-    const sharp = renderDemoLayer(0);
+    const { w, h, img } = S.photo;
+    const out = renderDemoLayer(img, w, h, p.smooth);
+    const sharp = renderDemoLayer(img, w, h, 0);
 
     const keep = document.createElement('canvas');
     keep.width = out.width; keep.height = out.height;
@@ -493,16 +638,136 @@
     return out;
   }
 
+  /* ── 데모 · 얼굴 전체로 넓히기 ─────────────────────────
+     실제 AI가 붙기 전까지의 미리보기. 올린 사진에서 시술 부위만 떼어
+     샘플 얼굴(여성/남성)의 같은 자리에 얹어 '얼굴 전체 구도'를 보여준다.
+     샘플 얼굴은 AI로 만든 이미지이며 실제 인물이 아니다. */
+  function demoWiden() {
+    const R = frameLayout();
+    const tpl = S.part === '눈썹' ? S.templates[S.gender === '남성' ? 'male' : 'female'] : null;
+    let out;
+    if (tpl && tpl.img) {
+      const base = newCanvas(R.W, R.H);
+      base.getContext('2d').drawImage(tpl.img, 0, 0, R.W, R.H);
+      out = renderDemoLayer(base, R.W, R.H, 0.3);
+      stampBrowPigment(out, tpl, R);
+    } else {
+      // 눈썹 외 부위는 확장 배치와 톤만 보여준다
+      out = renderDemoLayer(buildOutpaintBase(), R.W, R.H, demoParams().smooth);
+    }
+    return out;
+  }
+
+  // 올린 사진의 시술 부위(눈썹)를 샘플 얼굴 양쪽 눈썹 자리에 곱하기 블렌드로 얹는다
+  function stampBrowPigment(out, tpl, R) {
+    const b = maskBounds();
+    if (!b || !S.photo) return;
+    const pad = Math.max(b.w, b.h) * 0.10;
+    const cx0 = clamp(b.x - pad, 0, S.photo.w);
+    const cy0 = clamp(b.y - pad, 0, S.photo.h);
+    const cx1 = clamp(b.x + b.w + pad, 0, S.photo.w);
+    const cy1 = clamp(b.y + b.h + pad, 0, S.photo.h);
+    const cw = Math.max(8, cx1 - cx0), ch = Math.max(8, cy1 - cy0);
+
+    const crop = newCanvas(cw, ch);
+    crop.getContext('2d').drawImage(S.photo.img, cx0, cy0, cw, ch, 0, 0, cw, ch);
+    const layer = pigmentLayer(crop);
+    if (!layer) return;
+
+    const [bx0, bx1, by0, by1] = tpl.brow;
+    const bw = (bx1 - bx0 - tpl.gap) / 2;
+    const boxes = [
+      { x: bx0 * R.W, y: by0 * R.H, w: bw * R.W, h: (by1 - by0) * R.H, flip: false },
+      { x: (bx1 - bw) * R.W, y: by0 * R.H, w: bw * R.W, h: (by1 - by0) * R.H, flip: true }
+    ];
+
+    const ctx = out.getContext('2d');
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    for (const box of boxes) {
+      const s = box.w / (layer.width * 0.9);
+      const dw = layer.width * s, dh = layer.height * s;
+      const dx = box.x + (box.w - dw) / 2;
+      const dy = box.y + (box.h - dh) / 2;
+      ctx.save();
+      if (box.flip) {
+        ctx.translate(dx + dw / 2, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(layer, -dw / 2, dy, dw, dh);
+      } else {
+        ctx.drawImage(layer, dx, dy, dw, dh);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // 국소 명암 대비만 뽑아 '피그먼트 맵'을 만든다 (피부색·조명 차이는 버리고 결만 남김)
+  function pigmentLayer(src) {
+    const w = src.width, h = src.height;
+    const data = src.getContext('2d').getImageData(0, 0, w, h).data;
+    const n = w * h;
+    const lum = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      lum[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+    }
+
+    const g = newCanvas(w, h);
+    const gx = g.getContext('2d');
+    const gd = gx.createImageData(w, h);
+    for (let i = 0; i < n; i++) {
+      const v = Math.max(0, Math.min(255, Math.round(lum[i])));
+      gd.data[i * 4] = v; gd.data[i * 4 + 1] = v; gd.data[i * 4 + 2] = v; gd.data[i * 4 + 3] = 255;
+    }
+    gx.putImageData(gd, 0, 0);
+
+    const blur = newCanvas(w, h);
+    const bx = blur.getContext('2d');
+    bx.filter = `blur(${Math.max(2, Math.round(Math.min(w, h) * 0.11))}px)`;
+    bx.drawImage(g, 0, 0);
+    bx.filter = 'none';
+    const bl = bx.getImageData(0, 0, w, h).data;
+
+    const out = newCanvas(w, h);
+    const ox = out.getContext('2d');
+    const od = ox.createImageData(w, h);
+    const strength = 1.25;
+    for (let i = 0; i < n; i++) {
+      const local = (bl[i * 4] || 1) + 0.5;
+      let f = (lum[i] / local - 0.35) / 0.65;      // 1 = 피부, 0 = 진한 피그먼트
+      f = Math.max(0, Math.min(1, f));
+      f = Math.max(0, Math.min(1, 1 - strength * (1 - f)));
+      const v = Math.round(f * 255);
+      od.data[i * 4] = v; od.data[i * 4 + 1] = v; od.data[i * 4 + 2] = v; od.data[i * 4 + 3] = 255;
+    }
+    ox.putImageData(od, 0, 0);
+
+    // 타원 페더: 가장자리로 갈수록 투명
+    const mk = newCanvas(w, h);
+    const mx = mk.getContext('2d');
+    const grad = mx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.12, w / 2, h / 2, Math.max(w, h) * 0.62);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.72, 'rgba(255,255,255,.95)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    mx.fillStyle = grad;
+    mx.fillRect(0, 0, w, h);
+    ox.globalCompositeOperation = 'destination-in';
+    ox.drawImage(mk, 0, 0);
+    ox.globalCompositeOperation = 'source-over';
+    return out;
+  }
+
   /* ── API 생성 ────────────────────────────────────────── */
   async function apiGenerate() {
+    const req = buildRequest();
     const body = {
-      image: S.photo.dataUrl,
-      mask: exportKeepMask(),
-      overlay: exportOverlay(),
+      image: req.image,
+      mask: req.mask,
+      overlay: req.overlay,
       prompt: buildPrompt(),
-      size: 'auto',
+      size: S.frame === 'widen' ? '1024x1536' : 'auto',
       quality: 'high',
-      options: { part: S.part, age: S.age, mood: S.mood, tone: S.tone }
+      options: { part: S.part, age: S.age, mood: S.mood, tone: S.tone, gender: S.gender, frame: S.frame }
     };
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 120000);
@@ -534,16 +799,15 @@
     return c;
   }
 
-  // 결과 비율을 원본과 맞춰 비교 슬라이더가 어긋나지 않게 한다 (cover crop)
-  function normalizeToPhoto(srcCanvas) {
-    const w = S.photo.w, h = S.photo.h;
+  // 결과 이미지를 목표 캔버스 비율에 맞춘다 (cover crop) → 비교 슬라이더가 어긋나지 않게
+  function normalizeToFrame(srcCanvas, W, H) {
     const c = document.createElement('canvas');
-    c.width = w; c.height = h;
+    c.width = W; c.height = H;
     const ctx = c.getContext('2d');
     const sw = srcCanvas.width, sh = srcCanvas.height;
-    const scale = Math.max(w / sw, h / sh);
+    const scale = Math.max(W / sw, H / sh);
     const dw = sw * scale, dh = sh * scale;
-    ctx.drawImage(srcCanvas, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    ctx.drawImage(srcCanvas, (W - dw) / 2, (H - dh) / 2, dw, dh);
     return c;
   }
 
@@ -617,6 +881,12 @@
     $('#loadingOverlay').setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
   }
+  function setProgressLabels() {
+    const labels = S.frame === 'widen'
+      ? ['얼굴 구도 확장', '이목구비 · 피부 생성', '시술 부위 원본 유지', '워터마크 · 마무리']
+      : ['얼굴 · 시술부 인식', '피부톤 · 조명 보정', '시술 부위 원본 합성', '워터마크 · 마무리'];
+    $$('#progList li').forEach((li, i) => { if (labels[i]) li.textContent = labels[i]; });
+  }
   function closeLoading() {
     $('#loadingOverlay').classList.remove('is-open');
     $('#loadingOverlay').setAttribute('aria-hidden', 'true');
@@ -634,7 +904,10 @@
     S.busy = true;
     const btn = $('#btnGenerate');
     btn.classList.add('busy');
-    openLoading(S.api.ready ? 'AI 서버에서 생성 중입니다. 최대 1분 정도 걸릴 수 있어요.' : '데모 모드로 미리보기를 만드는 중입니다.');
+    setProgressLabels();
+    openLoading(S.api.ready
+      ? 'AI 서버에서 생성 중입니다. 최대 1분 정도 걸릴 수 있어요.'
+      : (S.frame === 'widen' ? '데모 모드로 얼굴 전체 구도 미리보기를 만드는 중입니다.' : '데모 모드로 미리보기를 만드는 중입니다.'));
     const finishProgress = startProgress(S.api.ready);
 
     try {
@@ -646,9 +919,10 @@
         canvas = demoGenerate();
         await sleep(260);
       }
-      const normalized = normalizeToPhoto(canvas);
+      const R = frameLayout();
+      const normalized = normalizeToFrame(canvas, R.W, R.H);
       const final = composeFinal(normalized);
-      S.result = { canvas: final, dataUrl: final.toDataURL('image/png'), demo: !S.api.ready };
+      S.result = { canvas: final, dataUrl: final.toDataURL('image/png'), demo: !S.api.ready, frame: { w: R.W, h: R.H } };
 
       finishProgress();
       await sleep(260);
@@ -656,7 +930,9 @@
       renderResult();
       closeLoading();
       go('result');
-      toast(S.result.demo ? '데모 미리보기가 완성되었습니다.' : '포트폴리오 컷이 완성되었습니다.');
+      toast(S.result.demo
+        ? (S.frame === 'widen' ? '데모 미리보기(얼굴 전체 구도)가 완성되었습니다.' : '데모 미리보기가 완성되었습니다.')
+        : '포트폴리오 컷이 완성되었습니다.');
     } catch (err) {
       closeLoading();
       toast(err.message || '생성에 실패했습니다. 다시 시도해 주세요.', 3600);
@@ -672,8 +948,12 @@
     if (!S.result) return;
     $('#cmpBefore').src = S.photo.dataUrl;
     $('#cmpAfter').src = S.result.dataUrl;
+    const box = $('#compare');
+    if (box && S.result.frame) box.style.aspectRatio = `${S.result.frame.w}/${S.result.frame.h}`;
 
     const chips = [
+      S.gender,
+      S.frame === 'widen' ? '얼굴 전체 확장' : '원본 구도',
       S.part, S.age, S.mood, S.tone,
       S.brand.on && S.brand.name.trim() ? `워터마크 ${S.brand.name.trim().toUpperCase()}` : '워터마크 없음'
     ];
@@ -691,9 +971,16 @@
       wrap.appendChild(el);
     });
 
-    $('#resultNote').textContent = S.result.demo
-      ? '데모 모드 결과입니다. 실제 AI 생성 이미지가 아니라, 마스킹·비교·저장 흐름을 확인하기 위한 미리보기 보정이 적용된 사진입니다.'
-      : 'AI로 생성된 컷입니다. 저장 전에 시술 부위가 원본과 동일한지 꼭 확인해 주세요.';
+    if (S.result.demo) {
+      const browTpl = S.frame === 'widen' && S.part === '눈썹';
+      $('#resultNote').textContent = browTpl
+        ? '데모 미리보기입니다. 샘플 얼굴(AI 생성 이미지)에 올리신 눈썹만 합성해 얼굴 전체 구도를 보여드린 것으로, 실제 AI 생성 결과가 아닙니다. 실제 AI 연결 시에는 올린 사진을 바탕으로 실사 얼굴이 생성됩니다.'
+        : (S.frame === 'widen'
+          ? '데모 미리보기입니다. 얼굴 전체 확장 배치와 톤만 적용한 것으로, 실제 AI 생성 결과가 아닙니다. 실제 AI 연결 시 확장된 영역에 실사 얼굴이 생성됩니다.'
+          : '데모 모드 결과입니다. 실제 AI 생성 이미지가 아니라, 마스킹·비교·저장 흐름을 확인하기 위한 미리보기 보정이 적용된 사진입니다. 실제 AI 연결 시 실사 얼굴이 생성됩니다.');
+    } else {
+      $('#resultNote').textContent = 'AI로 생성된 실사 인물 컷입니다. 저장 전에 시술 부위가 원본과 동일한지 꼭 확인해 주세요.';
+    }
 
     setCompare(S.compare);
   }
@@ -746,8 +1033,9 @@
   }
 
   /* ── 칩 렌더링 ───────────────────────────────────────── */
-  function renderChips(containerId, list, key) {
+  function renderChips(containerId, list, key, onChange) {
     const box = $('#' + containerId);
+    if (!box) return;
     box.innerHTML = '';
     list.forEach(item => {
       const b = document.createElement('button');
@@ -759,9 +1047,23 @@
         S[key] = item.label;
         $$('.chip', box).forEach(c => c.classList.toggle('is-on', c.dataset.value === item.label));
         if (key === 'part') updateMaskHintForPart();
+        if (onChange) onChange(item);
       });
       box.appendChild(b);
     });
+  }
+
+  function updateFrameHint() {
+    const el = $('#frameHint');
+    if (!el) return;
+    el.innerHTML = S.frame === 'widen'
+      ? '눈썹만 크게 찍힌 사진을 세로 3:4 얼굴 구도로 넓혀서 생성합니다. (클로즈업 추천)<br>데모에서는 샘플 얼굴에 눈썹만 합성해 보여드리고, <b>실제 AI 연결 시 실사 얼굴이 생성됩니다.</b>'
+      : '올린 사진의 구도를 그대로 두고 시술 부위만 고정한 채 다시 그립니다.<br>지금은 데모 모드이며, <b>실제 AI 연결 시 실사 얼굴이 생성됩니다.</b>';
+  }
+
+  function onFrameChange() {
+    updateFrameHint();
+    if (S.screen === 'style') toast(S.frame === 'widen' ? '얼굴 전체 3:4 구도로 넓혀서 생성합니다.' : '올린 사진 구도를 그대로 유지합니다.', 2000);
   }
 
   function updateMaskHintForPart() {
@@ -789,7 +1091,7 @@
       tag.textContent = s.label;
       b.append(img, tag);
       b.addEventListener('click', async () => {
-        try { await setPhoto(s.src); toast('샘플 사진을 불러왔습니다.'); }
+        try { await setPhoto(s.src); toast(S.frameHint || '샘플 사진을 불러왔습니다.', 3200); }
         catch { toast('샘플을 불러오지 못했습니다.'); }
       });
       row.appendChild(b);
@@ -812,7 +1114,7 @@
     $('#btnUpload').addEventListener('click', () => $('#fileInput').click());
     $('#btnSample').addEventListener('click', () => {
       const first = (window.JL_SAMPLES || [])[0];
-      if (first) setPhoto(first.src).then(() => toast('샘플 사진을 불러왔습니다.')).catch(() => toast('샘플을 불러오지 못했습니다.'));
+      if (first) setPhoto(first.src).then(() => toast(S.frameHint || '샘플 사진을 불러왔습니다.', 3200)).catch(() => toast('샘플을 불러오지 못했습니다.'));
     });
     $('#fileInput').addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
@@ -822,6 +1124,7 @@
       try {
         toast('사진을 불러오는 중…', 1200);
         await setPhoto(await readFileAsDataUrl(file));
+        if (S.frameHint) toast(S.frameHint, 3200);
       } catch { toast('사진을 불러오지 못했습니다. 다른 사진으로 시도해 주세요.'); }
     });
 
@@ -883,20 +1186,35 @@
     window.addEventListener('orientationchange', () => { setTimeout(() => { if (S.screen === 'mask') layoutStage(); }, 250); });
   }
 
+  /* ── 데모 얼굴 템플릿 ──────────────────────────────── */
+  async function loadTemplates() {
+    const list = window.JL_TEMPLATES || {};
+    for (const key of Object.keys(list)) {
+      const t = list[key];
+      try {
+        S.templates[key] = { img: await loadImage(t.src), brow: t.brow, gap: t.gap };
+      } catch { /* 템플릿을 못 읽으면 확장 배치 미리보기로 대신한다 */ }
+    }
+  }
+
   function init() {
     S.credits = readCredits();
     renderCredits();
+    renderChips('genderChips', GENDERS, 'gender');
+    renderChips('frameChips', FRAMES, 'frame', onFrameChange);
     renderChips('partChips', PARTS, 'part');
     renderChips('ageChips', AGES, 'age');
     renderChips('moodChips', MOODS, 'mood');
     renderChips('toneChips', TONES, 'tone');
+    updateFrameHint();
     buildSamples();
     bindEvents();
     $('#wmOpacity').style.setProperty('--p', '65%');
     setCompare(S.compare);
     checkApi();
+    loadTemplates();
     // 개발용 훅 (스크린샷/자동검증)
-    window.JL = { S, go, setPhoto, setCompare, demoGenerate, onGenerate, exportKeepMask };
+    window.JL = { S, go, setPhoto, setCompare, demoGenerate, onGenerate, exportKeepMask, buildRequest, frameLayout, buildPrompt, renderAllStrokes, updateMaskUI, renderChips };
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
