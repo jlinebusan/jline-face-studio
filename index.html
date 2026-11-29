@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FBF7F1">
+<meta name="description" content="J.LINE FACE STUDIO — 반영구 시술 사진의 시술 부위는 그대로 두고, 샵 포트폴리오용 얼굴 사진을 생성하는 모바일 웹앱.">
+<title>J.LINE FACE STUDIO · 반영구 포트폴리오 생성</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2216%22 fill=%22%2326221F%22/%3E%3Ctext x=%2232%22 y=%2242%22 font-family=%22Georgia,serif%22 font-size=%2224%22 fill=%22%23F7EDDF%22 text-anchor=%22middle%22%3EJL%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="topbar">
+    <button class="brand" id="brandBtn" aria-label="홈으로">
+      <span class="brand-mark">JL</span>
+      <span class="brand-text">J.LINE<small>FACE STUDIO</small></span>
+    </button>
+    <button class="credit-pill" id="creditBtn" aria-label="남은 생성 횟수와 요금제 보기">
+      <span class="credit-dot" aria-hidden="true"></span>
+      <span class="credit-label">남은 횟수 <b id="creditCount">10</b>회</span>
+    </button>
+  </header>
+
+  <div class="stepbar" id="stepbar" hidden>
+    <div class="step" data-step="1"><i>1</i><span>사진 · 마스킹</span></div>
+    <div class="step" data-step="2"><i>2</i><span>스타일</span></div>
+    <div class="step" data-step="3"><i>3</i><span>결과</span></div>
+  </div>
+
+  <main id="main">
+
+    <!-- ───────────── HOME ───────────── -->
+    <section class="screen is-active" data-screen="home">
+      <div class="hero">
+        <p class="eyebrow">SEMI PERMANENT PORTFOLIO</p>
+        <h1 class="hero-title">시술 부위는 그대로,<br><em>사진은 새로.</em></h1>
+        <p class="hero-sub">시술 사진 한 장을 올리고 눈썹을 칠해 고정하세요. 같은 라인은 살아 있는 채로, 샵 포트폴리오에 쓸 고급 컷이 만들어집니다.</p>
+      </div>
+
+      <div class="home-actions">
+        <button class="btn-primary" id="btnUpload">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h1.2c.5 0 .9-.3 1.1-.7l.5-1c.2-.4.6-.8 1.1-.8h5.2c.5 0 .9.4 1.1.8l.5 1c.2.4.6.7 1.1.7h1.2A2.5 2.5 0 0 1 21 7.5v9A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z"/><circle cx="12" cy="12" r="3.6"/></svg>
+          사진 올리기
+        </button>
+        <input type="file" id="fileInput" accept="image/*" hidden>
+        <button class="btn-text" id="btnSample">샘플 사진으로 먼저 체험하기</button>
+      </div>
+
+      <div class="sample-block">
+        <p class="block-label">샘플로 바로 시작</p>
+        <div class="sample-row" id="sampleRow"></div>
+      </div>
+
+      <ul class="features">
+        <li>
+          <span class="feat-ico">01</span>
+          <div><b>부위 고정 브러시</b><p>눈썹·입술·아이라인을 칠해 원본 그대로 남깁니다.</p></div>
+        </li>
+        <li>
+          <span class="feat-ico">02</span>
+          <div><b>샵 톤 스타일링</b><p>연령대·분위기·조명을 고르면 같은 얼굴이 다른 무드로.</p></div>
+        </li>
+        <li>
+          <span class="feat-ico">03</span>
+          <div><b>전후 비교 &amp; 저장</b><p>슬라이더로 비교하고 워터마크를 넣어 PNG로 저장.</p></div>
+        </li>
+      </ul>
+
+      <button class="status-row" id="aiStatus">
+        <span class="status-dot" id="aiDot"></span>
+        <span class="status-text" id="aiText">AI 연결 상태 확인 중…</span>
+        <span class="status-arrow" aria-hidden="true">›</span>
+      </button>
+    </section>
+
+    <!-- ───────────── MASK ───────────── -->
+    <section class="screen" data-screen="mask">
+      <div class="screen-head">
+        <button class="icon-btn" data-back="home" aria-label="뒤로">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>
+        </button>
+        <div class="head-titles">
+          <p class="kicker">STEP 01</p>
+          <h2>시술 부위 고정</h2>
+        </div>
+      </div>
+
+      <p class="hint" id="maskHint">눈썹을 손가락으로 <b>쓱 칠해</b> 주세요. 칠한 부위는 생성 뒤에도 원본 그대로 남습니다.</p>
+
+      <div class="stage-wrap">
+        <div class="stage" id="stage">
+          <canvas id="photoCanvas"></canvas>
+          <canvas id="maskCanvas" aria-label="시술 부위 마스킹 캔버스"></canvas>
+          <div class="stage-empty" id="stageEmpty">사진을 불러오는 중…</div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="seg" id="brushSeg" role="group" aria-label="브러시 크기">
+          <button data-brush="16" aria-label="가는 브러시">가는 붓</button>
+          <button data-brush="28" class="is-on" aria-label="보통 브러시">보통</button>
+          <button data-brush="48" aria-label="굵은 브러시">굵은 붓</button>
+        </div>
+        <div class="tool-row">
+          <button class="tool-btn" id="btnErase" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15.5 7.2-7.2a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L15.5 18H8z"/><path d="M9 18h11"/></svg>
+            지우개
+          </button>
+          <button class="tool-btn" id="btnUndo">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 5 11l4 4"/><path d="M5 11h8a5 5 0 0 1 0 10h-2"/></svg>
+            되돌리기
+          </button>
+          <button class="tool-btn" id="btnClear">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            초기화
+          </button>
+        </div>
+      </div>
+
+      <div class="cta-row">
+        <button class="btn-ghost" id="btnChangePhoto">다른 사진</button>
+        <button class="btn-primary" id="btnToStyle" disabled>다음 · 스타일 설정</button>
+      </div>
+    </section>
+
+    <!-- ───────────── STYLE ───────────── -->
+    <section class="screen" data-screen="style">
+      <div class="screen-head">
+        <button class="icon-btn" data-back="mask" aria-label="뒤로">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>
+        </button>
+        <div class="head-titles">
+          <p class="kicker">STEP 02</p>
+          <h2>시술 &amp; 모델 스타일</h2>
+        </div>
+      </div>
+
+      <div class="card">
+        <p class="field-label">시술 부위</p>
+        <div class="chips" id="partChips" data-key="part"></div>
+      </div>
+
+      <div class="card">
+        <p class="field-label">연령대</p>
+        <div class="chips" id="ageChips" data-key="age"></div>
+        <p class="field-label mt">분위기</p>
+        <div class="chips" id="moodChips" data-key="mood"></div>
+        <p class="field-label mt">피부톤 · 조명</p>
+        <div class="chips" id="toneChips" data-key="tone"></div>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <p class="field-label">샵 브랜딩 워터마크</p>
+          <label class="switch">
+            <input type="checkbox" id="wmOn" checked>
+            <span class="switch-track"><i></i></span>
+            <span class="sr-only">워터마크 사용</span>
+          </label>
+        </div>
+        <div class="wm-body" id="wmBody">
+          <input class="text-input" id="wmName" type="text" value="J.LINE" maxlength="18" placeholder="샵 이름" aria-label="샵 이름">
+          <div class="seg small" id="wmPos" role="group" aria-label="워터마크 위치">
+            <button data-pos="bl">왼쪽 아래</button>
+            <button data-pos="bc">가운데</button>
+            <button data-pos="br" class="is-on">오른쪽 아래</button>
+          </div>
+          <div class="slider-row">
+            <span>투명도</span>
+            <input type="range" id="wmOpacity" min="20" max="100" value="65" aria-label="워터마크 투명도">
+            <b id="wmOpacityVal">65%</b>
+          </div>
+        </div>
+      </div>
+
+      <div class="notice">
+        <b>1회 차감</b> · 이번 생성에 크레딧 1회를 사용합니다.
+      </div>
+
+      <div class="cta-row sticky">
+        <button class="btn-primary" id="btnGenerate">포트폴리오 컷 생성</button>
+      </div>
+    </section>
+
+    <!-- ───────────── RESULT ───────────── -->
+    <section class="screen" data-screen="result">
+      <div class="screen-head">
+        <button class="icon-btn" data-back="style" aria-label="스타일 다시 고르기">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>
+        </button>
+        <div class="head-titles">
+          <p class="kicker">STEP 03</p>
+          <h2>완성된 컷</h2>
+        </div>
+      </div>
+
+      <div class="compare" id="compare">
+        <img class="cmp-img" id="cmpBefore" alt="원본 시술 사진">
+        <img class="cmp-img cmp-after" id="cmpAfter" alt="생성된 포트폴리오 사진">
+        <div class="cmp-handle" id="cmpHandle"><span></span></div>
+        <div class="cmp-tag cmp-tag-l">BEFORE</div>
+        <div class="cmp-tag cmp-tag-r">AFTER</div>
+      </div>
+
+      <div class="meta-chips" id="metaChips"></div>
+      <p class="result-note" id="resultNote"></p>
+
+      <div class="cta-stack">
+        <button class="btn-primary" id="btnDownload">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 18.5h14"/></svg>
+          PNG로 저장
+        </button>
+        <div class="cta-row">
+          <button class="btn-ghost" id="btnAgain">같은 설정으로 재생성</button>
+          <button class="btn-ghost" id="btnNewPhoto">새 사진</button>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<!-- ───────────── LOADING ───────────── -->
+<div class="overlay" id="loadingOverlay" aria-hidden="true">
+  <div class="loader-card" role="status" aria-live="polite">
+    <div class="loader-mark"><span></span><span></span><span></span></div>
+    <h3>포트폴리오 컷 생성 중</h3>
+    <ul class="prog" id="progList">
+      <li data-p="0">얼굴 · 시술부 인식</li>
+      <li data-p="1">피부톤 · 조명 보정</li>
+      <li data-p="2">시술 부위 원본 합성</li>
+      <li data-p="3">워터마크 · 마무리</li>
+    </ul>
+    <p class="loader-note" id="loaderNote">잠시만 기다려 주세요.</p>
+  </div>
+</div>
+
+<!-- ───────────── PLANS SHEET ───────────── -->
+<div class="sheet-wrap" id="plansSheet" hidden>
+  <div class="sheet-backdrop" data-close></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="plansTitle">
+    <div class="sheet-grip"></div>
+    <h3 id="plansTitle">요금제</h3>
+    <p class="sheet-sub">샵 규모에 맞게 고르세요. 모든 요금제에 부위 고정 마스킹과 워터마크가 포함됩니다.</p>
+    <div class="plan" data-plan="basic">
+      <div><b>베이직</b><p>월 30회 생성 · 워터마크 포함</p></div>
+      <div class="plan-price"><b>9,900</b><span>원/월</span></div>
+    </div>
+    <div class="plan is-featured" data-plan="pro">
+      <span class="plan-badge">추천</span>
+      <div><b>프로</b><p>월 120회 생성 · 워터마크 제거 · 상업용 라이선스</p></div>
+      <div class="plan-price"><b>24,900</b><span>원/월</span></div>
+    </div>
+    <button class="btn-ghost" id="btnTopup">체험 크레딧 10회 충전</button>
+    <p class="sheet-foot">프로토타입 버전입니다. 실제 결제·구독 연동은 아직 연결되지 않았습니다.</p>
+    <button class="sheet-close" data-close>닫기</button>
+  </div>
+</div>
+
+<!-- ───────────── AI STATUS SHEET ───────────── -->
+<div class="sheet-wrap" id="aiSheet" hidden>
+  <div class="sheet-backdrop" data-close></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="aiTitle">
+    <div class="sheet-grip"></div>
+    <h3 id="aiTitle">AI 연결 상태</h3>
+    <p class="sheet-sub" id="aiSheetState">확인 중…</p>
+    <div class="ai-body" id="aiSheetBody">
+      <p class="field-label">실제 생성을 켜는 방법</p>
+      <ol class="steps-list">
+        <li><b>OpenAI</b> 키를 준비합니다. (<code>images/edits</code> · <code>gpt-image-1</code>)</li>
+        <li>Google <b>Gemini</b> 이미지 편집 키도 같은 방식으로 쓸 수 있습니다.</li>
+        <li>Vercel 프로젝트 환경변수에 <code>OPENAI_API_KEY</code> 또는 <code>GEMINI_API_KEY</code>를 넣고 다시 배포합니다.</li>
+        <li>이 화면을 새로고침하면 상태가 <b>연결됨</b>으로 바뀝니다.</li>
+      </ol>
+      <p class="sheet-foot">키가 없으면 데모 모드로 동작합니다. 데모 모드는 실제 AI 생성이 아니라, 마스킹·비교·저장 흐름을 그대로 시연하기 위한 미리보기 보정입니다.</p>
+    </div>
+    <button class="sheet-close" data-close>닫기</button>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+
+<script src="assets/samples.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

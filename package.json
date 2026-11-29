@@ -1,0 +1,11 @@
+{
+  "name": "jline-face-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "J.LINE FACE STUDIO — 반영구 시술 사진의 시술 부위는 그대로, 샵 포트폴리오용 얼굴 사진을 생성하는 모바일 웹앱 (프로토타입)",
+  "scripts": {
+    "dev": "python3 -m http.server 8080",
+    "start": "python3 -m http.server 8080"
+  }
+}
