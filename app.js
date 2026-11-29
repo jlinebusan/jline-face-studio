@@ -457,7 +457,7 @@
     ctx.fillStyle = vg;
     ctx.fillRect(0, 0, R.W, R.H);
 
-    drawFeathered(ctx, S.photo.img, R.x, R.y, R.w, R.h, Math.round(R.W * 0.022), Math.round(R.W * 0.04));
+    drawFeathered(ctx, S.photo.img, R.x, R.y, R.w, R.h, Math.round(R.W * 0.045), Math.round(R.W * 0.06));
     return c;
   }
 
@@ -667,12 +667,13 @@
   function stampBrowPigment(out, tpl, R) {
     const b = maskBounds();
     if (!b || !S.photo) return;
-    const pad = Math.max(b.w, b.h) * 0.10;
+    const pad = Math.max(b.w, b.h) * 0.25;
     const cx0 = clamp(b.x - pad, 0, S.photo.w);
     const cy0 = clamp(b.y - pad, 0, S.photo.h);
     const cx1 = clamp(b.x + b.w + pad, 0, S.photo.w);
     const cy1 = clamp(b.y + b.h + pad, 0, S.photo.h);
     const cw = Math.max(8, cx1 - cx0), ch = Math.max(8, cy1 - cy0);
+    if (cw < 40 || ch < 40) return;   // 너무 작게 칠한 경우에는 합성하지 않는다
 
     const crop = newCanvas(cw, ch);
     crop.getContext('2d').drawImage(S.photo.img, cx0, cy0, cw, ch, 0, 0, cw, ch);
@@ -686,21 +687,25 @@
       { x: (bx1 - bw) * R.W, y: by0 * R.H, w: bw * R.W, h: (by1 - by0) * R.H, flip: true }
     ];
 
+    // 시술 부위(침한 눈썹)의 폭을 샘플 눈썹 폭에 맞추고, 그 중심을 눈썹 위치에 놓는다
+    const bCxLocal = b.x + b.w / 2 - cx0;
+    const bCyLocal = b.y + b.h / 2 - cy0;
+
     const ctx = out.getContext('2d');
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
     for (const box of boxes) {
-      const s = box.w / layer.width;
+      const s = box.w / (b.w * 1.02);
       const dw = layer.width * s, dh = layer.height * s;
-      const dx = box.x + (box.w - dw) / 2;
-      const dy = box.y + (box.h - dh) / 2;
+      const bcx = box.x + box.w / 2, bcy = box.y + box.h / 2;
+      const dy = bcy - bCyLocal * s;
       ctx.save();
       if (box.flip) {
-        ctx.translate(dx + dw / 2, 0);
+        ctx.translate(bcx, 0);
         ctx.scale(-1, 1);
-        ctx.drawImage(layer, -dw / 2, dy, dw, dh);
+        ctx.drawImage(layer, -bCxLocal * s, dy, dw, dh);
       } else {
-        ctx.drawImage(layer, dx, dy, dw, dh);
+        ctx.drawImage(layer, bcx - bCxLocal * s, dy, dw, dh);
       }
       ctx.restore();
     }
@@ -737,31 +742,24 @@
     const ox = out.getContext('2d');
     const od = ox.createImageData(w, h);
     const strength = 1.15;
+    const cx = w / 2, cy = h / 2;
     for (let i = 0; i < n; i++) {
+      const x = i % w, y = (i / w) | 0;
+      // 타원 페더: 자른 영역 가장자리로 갈수록 투명해져 사각 경계가 보이지 않는다
+      const nx = (x - cx) / cx, ny = (y - cy) / cy;
+      const rr = Math.sqrt(nx * nx + ny * ny);
+      const fade = Math.max(0, Math.min(1, (1 - rr) / 0.22));
       const local = (bl[i * 4] || 1) + 0.5;
       let f = (lum[i] / local - 0.35) / 0.65;      // 1 = 피부, 0 = 진한 피그먼트
       f = Math.max(0, Math.min(1, f));
       f = Math.max(0, Math.min(1, 1 - strength * (1 - f)));
       const v = Math.round(f * 255);
-      // 피부(연한 값)는 건드리지 않는다: 진한 피그먼트에만 알파를 준다 → 사각 경계·얼룩 없음
-      const a = Math.max(0, Math.min(1, (0.82 - f) / 0.3));
+      // 피부(연한 값)는 건드리지 않는다: 진한 피그먼트에만 알파를 준다 → 얼룩 없음
+      const gate = Math.max(0, Math.min(1, (0.82 - f) / 0.3));
       od.data[i * 4] = v; od.data[i * 4 + 1] = v; od.data[i * 4 + 2] = v;
-      od.data[i * 4 + 3] = Math.round(a * 255);
+      od.data[i * 4 + 3] = Math.round(gate * fade * 255);
     }
     ox.putImageData(od, 0, 0);
-
-    // 타원 페더: 가장자리로 갈수록 투명
-    const mk = newCanvas(w, h);
-    const mx = mk.getContext('2d');
-    const grad = mx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.12, w / 2, h / 2, Math.max(w, h) * 0.62);
-    grad.addColorStop(0, 'rgba(255,255,255,1)');
-    grad.addColorStop(0.72, 'rgba(255,255,255,.95)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    mx.fillStyle = grad;
-    mx.fillRect(0, 0, w, h);
-    ox.globalCompositeOperation = 'destination-in';
-    ox.drawImage(mk, 0, 0);
-    ox.globalCompositeOperation = 'source-over';
     return out;
   }
 
