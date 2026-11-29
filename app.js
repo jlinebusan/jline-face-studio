@@ -484,11 +484,16 @@
     const c = newCanvas(R.W, R.H);
     const ctx = c.getContext('2d');
     ctx.drawImage(base, 0, 0);
-    ctx.drawImage(maskCanvasForFrame(), 0, 0);
-    ctx.globalCompositeOperation = 'source-in';
-    ctx.fillStyle = 'rgba(233,64,64,.85)';
-    ctx.fillRect(0, 0, R.W, R.H);
-    ctx.globalCompositeOperation = 'source-over';
+
+    // 마스크 모양만 붉게 칠한 레이어를 따로 만들어 위에 얹는다 (기준 이미지는 그대로 둔다)
+    const red = maskCanvasForFrame();
+    const rx = red.getContext('2d');
+    rx.globalCompositeOperation = 'source-in';
+    rx.fillStyle = 'rgba(233,64,64,.85)';
+    rx.fillRect(0, 0, red.width, red.height);
+    rx.globalCompositeOperation = 'source-over';
+
+    ctx.drawImage(red, 0, 0);
     return c;
   }
 
@@ -685,7 +690,7 @@
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
     for (const box of boxes) {
-      const s = box.w / (layer.width * 0.9);
+      const s = box.w / layer.width;
       const dw = layer.width * s, dh = layer.height * s;
       const dx = box.x + (box.w - dw) / 2;
       const dy = box.y + (box.h - dh) / 2;
@@ -723,7 +728,7 @@
 
     const blur = newCanvas(w, h);
     const bx = blur.getContext('2d');
-    bx.filter = `blur(${Math.max(2, Math.round(Math.min(w, h) * 0.11))}px)`;
+    bx.filter = `blur(${Math.max(2, Math.round(Math.min(w, h) * 0.16))}px)`;
     bx.drawImage(g, 0, 0);
     bx.filter = 'none';
     const bl = bx.getImageData(0, 0, w, h).data;
@@ -731,14 +736,17 @@
     const out = newCanvas(w, h);
     const ox = out.getContext('2d');
     const od = ox.createImageData(w, h);
-    const strength = 1.25;
+    const strength = 1.15;
     for (let i = 0; i < n; i++) {
       const local = (bl[i * 4] || 1) + 0.5;
       let f = (lum[i] / local - 0.35) / 0.65;      // 1 = 피부, 0 = 진한 피그먼트
       f = Math.max(0, Math.min(1, f));
       f = Math.max(0, Math.min(1, 1 - strength * (1 - f)));
       const v = Math.round(f * 255);
-      od.data[i * 4] = v; od.data[i * 4 + 1] = v; od.data[i * 4 + 2] = v; od.data[i * 4 + 3] = 255;
+      // 피부(연한 값)는 건드리지 않는다: 진한 피그먼트에만 알파를 준다 → 사각 경계·얼룩 없음
+      const a = Math.max(0, Math.min(1, (0.82 - f) / 0.3));
+      od.data[i * 4] = v; od.data[i * 4 + 1] = v; od.data[i * 4 + 2] = v;
+      od.data[i * 4 + 3] = Math.round(a * 255);
     }
     ox.putImageData(od, 0, 0);
 
@@ -989,7 +997,8 @@
     S.compare = clamp(ratio, 0.02, 0.98);
     const after = $('#cmpAfter');
     const handle = $('#cmpHandle');
-    after.style.clipPath = `inset(0 ${(1 - S.compare) * 100}% 0 0)`;
+    // 왼쪽 = 원본(BEFORE), 오른쪽 = 결과(AFTER)
+    after.style.clipPath = `inset(0 0 0 ${S.compare * 100}%)`;
     handle.style.left = (S.compare * 100) + '%';
   }
 
@@ -1039,12 +1048,14 @@
     box.innerHTML = '';
     list.forEach(item => {
       const b = document.createElement('button');
-      b.className = 'chip' + (S[key] === item.label ? ' is-on' : '');
+      // 성별·부위 등은 한글 라벨을, 구도(frame)는 영문 id 를 상태값으로 쓴다
+      const on = S[key] === item.label || S[key] === item.id;
+      b.className = 'chip' + (on ? ' is-on' : '');
       b.type = 'button';
       b.dataset.value = item.label;
       b.textContent = item.label;
       b.addEventListener('click', () => {
-        S[key] = item.label;
+        S[key] = key === 'frame' ? item.id : item.label;
         $$('.chip', box).forEach(c => c.classList.toggle('is-on', c.dataset.value === item.label));
         if (key === 'part') updateMaskHintForPart();
         if (onChange) onChange(item);
